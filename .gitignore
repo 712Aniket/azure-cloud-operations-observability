@@ -16,3 +16,10 @@ crash.*.log
 !.env.example
 *.tfvars
 !*.tfvars.example
+# Project 2 retired Terraform state and local artifacts
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+crash.log

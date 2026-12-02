@@ -1,3 +1,5 @@
+> **Historical runbook — Project 2 Azure infrastructure was decommissioned on December 2, 2026.** This procedure describes the former deployment only. Do not execute deployment, Terraform, workbook creation or Azure resource modification steps without a newly reviewed deployment decision.
+
 # Runbook: Application Insights Monitoring and Troubleshooting
 
 ## 1. Purpose

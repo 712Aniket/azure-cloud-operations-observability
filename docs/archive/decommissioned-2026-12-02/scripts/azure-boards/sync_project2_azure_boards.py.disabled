@@ -1,0 +1,576 @@
+#!/usr/bin/env python3
+"""Synchronize the existing Project 2 Azure Boards work items with verified progress.
+
+Run from the Project 2 repository root:
+    python /path/to/sync_project2_azure_boards.py --apply
+
+Reads AZDO_ORG, AZDO_PROJECT and AZDO_PAT through the repository's config.py.
+Does not create, delete, or re-parent work items. It updates Description, History,
+and selected State fields for the 60 work items verified on 2026-11-24.
+"""
+from __future__ import annotations
+
+import argparse
+import html
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import requests
+from requests.auth import HTTPBasicAuth
+
+ROOT = Path.cwd()
+sys.path.insert(0, str(ROOT))
+
+try:
+    from config import AZDO_ORG, AZDO_PROJECT, AZDO_PAT
+except Exception as exc:
+    raise SystemExit(
+        "Could not load config.py/.env. Run this script from the Project 2 repository root."
+    ) from exc
+
+if not all((AZDO_ORG, AZDO_PROJECT, AZDO_PAT)):
+    raise SystemExit("AZDO_ORG, AZDO_PROJECT, or AZDO_PAT is missing from config.py/.env.")
+
+API_VERSION = "7.1"
+BASE_URL = f"https://dev.azure.com/{AZDO_ORG}"
+PROJECT_URL = requests.utils.quote(AZDO_PROJECT, safe="")
+AUTH = HTTPBasicAuth("", AZDO_PAT)
+SESSION = requests.Session()
+SESSION.auth = AUTH
+SESSION.headers.update({"Accept": "application/json"})
+MARKER_START = "PROJECT2-DELIVERY-UPDATE-START"
+MARKER_END = "PROJECT2-DELIVERY-UPDATE-END"
+LEGACY_HEADER = "Project 2 progress update"
+UPDATE_DATE = "24 November 2026"
+
+# Each record: work-item type, exact title (whitespace is normalized for matching),
+# parent ID, target state, implementation / remaining-work note, evidence.
+# "None" parent is expected for Epics. No items are created or deleted.
+ITEMS: dict[int, tuple[str, str, int | None, str, str, str]] = {
+    # EPICS
+    1: ("Epic", "Azure Infrastructure Foundation", None, "Active",
+        "Project foundation uses the existing shared Azure resource group rg-portfolio in Central India. The portfolio platform includes the Function App aniket-portfolio-api, Cosmos DB account aniket-portfolio-cosmos, Static Web App, managed identities and role assignments. Project 1 and Project 2 deliberately share selected application resources; their Terraform states are separated. Network/subnet design and implementation remain unverified and are still outstanding.",
+        "Azure resource inventory and Terraform-managed resources in Project 1 and Project 2 repositories."),
+    2: ("Epic", "Infrastructure as Code", None, "Closed",
+        "Terraform configuration is maintained in both project repositories. Existing Azure resources were imported into state rather than recreated. Project 1 manages its core portfolio resources; Project 2 manages its monitoring resources. Each project now has a dedicated remote state container in an Entra-authenticated storage account. Both final configurations were validated with zero-change plans.",
+        "Project 1 PR #31; Project 2 deployment workflow run 45388391908."),
+    3: ("Epic", "Monitoring & Observability", None, "Closed",
+        "Application Insights, Azure Monitor alerts, an API availability test and the Azure Monitor Workbook provide operational visibility for the shared Function App. The workbook contains 24 components and combines KQL telemetry, portfolio analytics, Cost Management and Azure Resource Graph data sources. Monitoring configuration and alert paths have been exercised.",
+        "Project 2 README and docs/workbook/workbook.json; verified alert and availability tests documented in the project guide."),
+    4: ("Epic", "Log Analytics", None, "Closed",
+        "Centralized telemetry investigation uses the Log Analytics workspace and Kusto Query Language. The project documents request, failure, availability and performance queries used for operational investigation. Log Analytics configuration and query validation are represented by the linked Feature, User Story and Tasks.",
+        "Project 2 README monitoring sections and docs/workbook/workbook.json."),
+    5: ("Epic", "Alerting & Incident Management", None, "Closed",
+        "A scheduled query alert detects HTTP 5xx failures and an availability metric alert detects failed synthetic availability checks. Both route notifications through Action Group ag-portfolio-failures. Email notification delivery and alert firing were verified during operational testing.",
+        "Azure resources alert-portfolio-api-failures, portfolio-api-health-check-aniket-portfolio-api and ag-portfolio-failures."),
+    6: ("Epic", "Security & Governance", None, "Closed",
+        "The verified baseline includes Cosmos DB local/key authentication disabled, Function App HTTPS-only, TLS 1.2, managed identity for application access, scoped RBAC for Terraform state containers, GitHub Actions OIDC, separate CI and deployment identities, and protected manual deployment approval. The dedicated Terraform state storage account has public blob access and shared-key authentication disabled.",
+        "Project 1 Terraform PR #31; Project 2 Terraform backend and successful deployment workflow run 45388391908."),
+    7: ("Epic", "Cost Management", None, "Active",
+        "A shared Resource Group budget named portfolio-monthly-budget is configured at ₹300 per month for 1 November 2026 through 31 October 2027. Actual-spend notifications are configured at 50%, 80% and 100%, plus a 100% forecast threshold, using ag-portfolio-failures. The budget covers the shared resource group, not Project 2 alone. Resource-level cost review and savings analysis remain ongoing; a recent Cost Management query was rate-limited.",
+        "Azure Cost Management budget portfolio-monthly-budget and Action Group ag-portfolio-failures."),
+    8: ("Epic", "CI/CD Automation", None, "Closed",
+        "GitHub Actions provides a read-oriented Terraform CI workflow and a separate manually triggered deployment workflow. Both authenticate to Azure through Microsoft Entra OIDC. The deployment workflow uses a separate identity and protected terraform-apply environment approval. The post-migration deployment completed successfully against the new backend with zero resources added, changed or destroyed.",
+        "CI run 45384553124; post-migration deployment run 45388391908."),
+    9: ("Epic", "Documentation & Runbooks", None, "Active",
+        "Project documentation now covers the architecture, Azure resources, monitoring configuration, workbook data flows, Terraform ownership boundaries, remote state migration, OIDC workflows, budget scope, operational tests and Azure Boards backlog scripts. The standalone operational troubleshooting runbook still needs a final review and consolidation, so this Epic remains Active.",
+        "Project 2 README.md, docs/workbook/workbook.json and the Project 2 complete handbook PDF."),
+
+    # FEATURES — three duplicate/orphan records (10, 12, 13) are marked Removed but retained for traceability.
+    10: ("Feature", "Azure Resource Group and Environment Setup", 1, "Removed",
+         "Duplicate/orphan Feature record. The canonical Feature with this title is work item #14, which owns User Story #15 and its implementation Tasks. No work should be tracked on this duplicate. It is retained unchanged for traceability; do not delete automatically.",
+         "Duplicate comparison against canonical Feature #14."),
+    11: ("Feature", "Azure Network Infrastructure", 1, "New",
+         "Network and subnet design/configuration has not been independently verified as implemented in this portfolio environment. Keep this Feature open until network requirements, any required resources, and validation evidence are completed.",
+         "User Story #18 and Tasks #19–20 remain New."),
+    12: ("Feature", "Resource Configuration and Provisioning", 1, "Removed",
+         "Duplicate/orphan Feature record. The canonical Feature with this title is work item #21, which owns User Story #22 and its implementation Tasks. No work should be tracked on this duplicate. It is retained unchanged for traceability; do not delete automatically.",
+         "Duplicate comparison against canonical Feature #21."),
+    13: ("Feature", "Infrastructure Access and Identity Management", 1, "Removed",
+         "Duplicate/orphan Feature record. The canonical Feature with this title is work item #25, which owns User Story #26 and its implementation Tasks. No work should be tracked on this duplicate. It is retained unchanged for traceability; do not delete automatically.",
+         "Duplicate comparison against canonical Feature #25."),
+    14: ("Feature", "Azure Resource Group and Environment Setup", 1, "Closed",
+         "The shared rg-portfolio resource group and Central India deployment environment were inspected and used by the portfolio projects. Resource ownership boundaries are documented so that shared resource group and Function runtime/cache storage are not accidentally duplicated in either Terraform state.",
+         "Project 1 README and Terraform ownership-boundary documentation."),
+    21: ("Feature", "Resource Configuration and Provisioning", 1, "Closed",
+         "The portfolio platform resources are provisioned and verified, including the shared Function App, Cosmos DB, Static Web App and supporting monitoring resources. Existing resources were imported into Terraform state to prevent accidental recreation. Shared infrastructure is deliberately excluded from the wrong project's state.",
+         "Project 1 Terraform state and Project 2 Azure resource inventory."),
+    25: ("Feature", "Infrastructure Access and Identity Management", 1, "Closed",
+         "Managed identities and RBAC were reviewed. The Function App uses its system-assigned managed identity for required application access. Terraform CI and Apply use separate OIDC identities with state access scoped to their own private state containers. Redundant old state-container permissions were removed; the Function identity retains required runtime Blob access.",
+         "Project 1 generated-imports.tf; Project 2 backend and successful OIDC deployment run 45388391908."),
+    29: ("Feature", "Terraform Infrastructure Provisioning", 2, "Closed",
+         "Terraform manages the verified infrastructure through imported state. Project 1 and Project 2 use separate remote state containers in an Entra-authenticated storage account. Formatting, initialization and validation succeeded; final Project 1 plan and post-migration Project 2 deployment plan reported no resource changes.",
+         "Project 1 PR #31 and local plan; Project 2 run 45388391908."),
+    33: ("Feature", "Azure Monitor Configuration", 3, "Closed",
+         "Application Insights is configured with 90-day retention. Azure Monitor includes an HTTP 5xx scheduled query alert, a synthetic API availability web test, and an availability metric alert. The 24-component Workbook consolidates operational and portfolio data sources.",
+         "Project 2 README, Terraform resources and workbook definition."),
+    37: ("Feature", "Log Analytics Workspace", 4, "Closed",
+         "The workspace is used for centralized application telemetry analysis. KQL queries are documented for request outcomes, HTTP failures, availability and application performance, and are surfaced in the monitoring workbook where applicable.",
+         "Project 2 README monitoring/query sections and docs/workbook/workbook.json."),
+    41: ("Feature", "Azure Alert Configuration", 5, "Closed",
+         "The API failure alert detects HTTP status codes 500–599 over a five-minute evaluation window. The availability test checks the /api/health endpoint and the related metric alert detects failed locations. Notifications route through ag-portfolio-failures; firing and email delivery were verified.",
+         "alert-portfolio-api-failures; portfolio-api-health-check-aniket-portfolio-api; ag-portfolio-failures."),
+    45: ("Feature", "Azure Security Baseline", 6, "Closed",
+         "Security baseline work includes disabling Cosmos DB local/key authentication, requiring HTTPS for the Function App, TLS 1.2, using managed identity and OIDC, separating CI from deployment permissions, protected environment approval, private Terraform state containers and narrowly scoped state RBAC. Cosmos firewall IP allowlisting remains an explicitly documented out-of-band setting in Terraform until the full verified allowlist is encoded.",
+         "Project 1 Terraform configuration and README security caveat; Project 2 remote-state and OIDC configuration."),
+    49: ("Feature", "Azure Cost Monitoring", 7, "Active",
+         "The shared ₹300 monthly Resource Group budget and actual/forecast alert thresholds are configured. The workbook cost panels query Azure Cost Management directly using its ARM endpoint. Further resource-level analysis and cost optimization are still in progress; the Resource Group budget includes resources shared by both projects.",
+         "portfolio-monthly-budget; Project 2 workbook Cost Management panels."),
+    53: ("Feature", "Infrastructure Deployment Pipeline", 8, "Closed",
+         "GitHub Actions CI validates Terraform formatting, initialization, configuration and plan. The separate manual deployment workflow authenticates through a dedicated OIDC identity, waits for protected environment approval, generates a saved plan and applies that exact plan. Post-state-migration deployment succeeded with 0 added, 0 changed and 0 destroyed.",
+         "Terraform CI run 45384553124; Terraform Deployment run 45388391908."),
+    57: ("Feature", "Operational Documentation", 9, "Active",
+         "Architecture, resource inventory, Workbook data flows, monitoring/alert settings, Terraform state ownership, OIDC workflow, budget scope and test evidence have been documented in the README and project handbook. The operational troubleshooting runbook still needs a final standalone review and consolidation.",
+         "Project 2 README.md and complete handbook PDF."),
+
+    # USER STORIES
+    15: ("User Story", "Establish the Azure resource group and project environment", 14, "Closed",
+         "The portfolio uses rg-portfolio in Central India. Both projects share selected application infrastructure by design, while Terraform ownership is separated by project. The state storage account is dedicated and contains private per-project containers.",
+         "Project 1/2 Terraform backend configuration and README ownership notes."),
+    18: ("User Story", "Design and configure the required network infrastructure", 11, "New",
+         "Network requirements and subnet implementation have not been verified for this serverless portfolio architecture. Keep this story open until a documented network design and any required Azure network resources are actually delivered and tested.",
+         "Tasks #19 and #20 remain New."),
+    22: ("User Story", "Provision the required Azure platform resources", 21, "Closed",
+         "Required shared platform resources and Project 2 monitoring resources are provisioned and inventoried. Existing resources were imported into Terraform state; the final Project 1 and Project 2 Terraform checks avoided resource recreation or destructive changes.",
+         "Project 1 Terraform PR #31; Project 2 successful deployment run 45388391908."),
+    26: ("User Story", "Configure secure access to Azure resources", 25, "Closed",
+         "Application access uses managed identity. GitHub CI and deployment use separate Microsoft Entra OIDC identities. State permissions are scoped to each project's private state container. The Function App retains required Blob runtime access on its original storage account; redundant state-related permissions there were removed.",
+         "Project 2 OIDC deployment run 45388391908 and Terraform backend configuration."),
+    30: ("User Story", "Provision Azure infrastructure using Terraform", 29, "Closed",
+         "Terraform was initialized against the dedicated remote backend, formatted and validated. Project 1 was reconciled to eight imported resources with a zero-change plan. Project 2 state migration retained the original lineage and resource set, then completed a successful post-migration deployment with no Azure changes.",
+         "Project 1 final Terraform plan; Project 2 run 45388391908."),
+    34: ("User Story", "Configure monitoring for Azure resources", 33, "Closed",
+         "Application Insights telemetry, Azure Monitor alerts, synthetic availability monitoring and the operational Workbook are configured. The Workbook has 24 components and integrates telemetry, portfolio analytics, Cost Management and Resource Graph data.",
+         "Project 2 README and docs/workbook/workbook.json."),
+    38: ("User Story", "Centralize Azure resource logs", 37, "Closed",
+         "Application telemetry is available for KQL-based investigation of requests, status codes, failures, availability and performance. The central workspace and queries are part of the Project 2 monitoring configuration.",
+         "Project 2 monitoring configuration and workbook definition."),
+    42: ("User Story", "Configure alerts for important infrastructure conditions", 41, "Closed",
+         "The HTTP 5xx failure alert and API availability alert are configured and connected to the Action Group. Operational testing verified alert firing and email notification delivery.",
+         "Alert resources and operational test evidence documented in Project 2 README."),
+    46: ("User Story", "Establish basic security and governance controls", 45, "Closed",
+         "The implemented baseline includes Cosmos DB key/local authentication disabled, Function HTTPS-only, TLS 1.2, managed identity, OIDC, separated CI/Apply identities, protected deployment approval, private state containers and scoped RBAC. Cosmos IP allowlist remains a documented Terraform reconciliation item.",
+         "Project 1 README/Terraform and Project 2 Terraform backend and workflow."),
+    50: ("User Story", "Monitor and control project resource expenditure", 49, "Active",
+         "A ₹300 monthly budget is configured at Resource Group scope for 1 November 2026–31 October 2027, with 50%, 80%, 100% actual and 100% forecast thresholds. The budget is shared by Project 1 and Project 2. Resource-level analysis and savings recommendations remain ongoing.",
+         "portfolio-monthly-budget; Action Group ag-portfolio-failures."),
+    54: ("User Story", "Automate infrastructure deployment through CI/CD", 53, "Closed",
+         "Terraform CI and manually approved deployment workflows run from GitHub Actions. Separate OIDC identities are used. After migrating remote state, CI passed and the deployment workflow completed Azure login, backend initialization, format, validate, plan and saved-plan apply successfully.",
+         "CI run 45384553124; deployment run 45388391908."),
+    58: ("User Story", "Document infrastructure operations and troubleshooting", 57, "Active",
+         "Project architecture, monitoring configuration, Workbook data sources, Terraform state, CI/CD, security and testing are documented. The final standalone troubleshooting runbook still needs a final review and consolidation, so this story remains Active.",
+         "Project 2 README.md and complete handbook PDF."),
+
+    # TASKS
+    16: ("Task", "Define the resource group and deployment region", 15, "Closed",
+         "Confirmed the shared Azure resource group as rg-portfolio and the deployment region as Central India. Resource group scope is shared by the two portfolio projects and the shared-resource ownership boundary is documented.",
+         "Azure resource inventory and Terraform README notes."),
+    17: ("Task", "Create and verify the Azure resource group", 15, "Closed",
+         "Verified that rg-portfolio exists and hosts the shared portfolio resources. The group was intentionally not imported as an independently owned Terraform resource in either project to prevent overlapping ownership.",
+         "Project 1/2 Terraform ownership-boundary documentation."),
+    19: ("Task", "Define network and subnet requirements", 18, "New",
+         "Network and subnet requirements have not yet been captured as an approved design for this serverless project. Define whether dedicated VNet integration, subnets, private endpoints or other network controls are required before marking this task complete.",
+         "No completion evidence recorded yet."),
+    20: ("Task", "Configure and validate network resources", 18, "New",
+         "No dedicated network resources or subnet validation have been confirmed as delivered for this backlog item. Keep open until the design decision is recorded and any required Azure resources are configured and tested.",
+         "No completion evidence recorded yet."),
+    23: ("Task", "Identify required Azure resources", 22, "Closed",
+         "Identified the shared Function App and Cosmos DB platform, portfolio Static Web App, monitoring resources, Action Group, availability test, Workbook, Log Analytics and dedicated Terraform state resources. Shared versus project-specific Terraform ownership is documented.",
+         "Project 1 and Project 2 README resource inventories and Terraform configurations."),
+    24: ("Task", "Deploy and validate the resources", 22, "Closed",
+         "Existing infrastructure was imported into Terraform state rather than recreated. Project 1 final validation and plan completed with no changes. Project 2 post-migration deployment successfully applied a saved plan with 0 added, 0 changed and 0 destroyed.",
+         "Project 1 final Terraform plan; Project 2 run 45388391908."),
+    27: ("Task", "Review required identities and permissions", 26, "Closed",
+         "Reviewed the Function App system-assigned managed identity, GitHub CI and Apply OIDC principals, state storage RBAC and runtime Blob access. The separate deployment identity is used only for approved deployments; project state access is scoped to its own container.",
+         "Project 2 OIDC deployment run 45388391908 and remote backend RBAC configuration."),
+    28: ("Task", "Configure and validate role assignments", 26, "Closed",
+         "Configured dedicated state-container Blob Data Contributor permissions for Project 2 CI and Apply identities. Removed old state-related permissions from the original runtime storage account while retaining the Function managed identity's required Blob Data Owner role for runtime/cache operations.",
+         "Project 2 state migration notes and successful post-migration OIDC deployment run 45388391908."),
+    31: ("Task", "Create Terraform configuration files", 30, "Closed",
+         "Terraform configuration is maintained in the project terraform/ directory. Backend targets storage account aniketterraformstate26, container project2-tfstate and key project2.tfstate using Entra ID/OIDC authentication. Monitoring infrastructure is defined as code; shared application resources remain owned by Project 1.",
+         "terraform/backend.tf and other files in Project 2 terraform/."),
+    32: ("Task", "Run Terraform plan and validate deployment", 30, "Closed",
+         "Terraform initialization, formatting and validation succeeded. The post-migration GitHub deployment workflow generated a plan and applied the saved plan successfully. Final result: 0 resources added, 0 changed and 0 destroyed.",
+         "GitHub Actions run 45388391908."),
+    35: ("Task", "Identify monitoring requirements", 34, "Closed",
+         "Defined the key monitoring requirements: API health and availability, HTTP 5xx failures, request performance, exceptions, visitor/resume/certificate engagement, cost visibility and a consolidated operational view.",
+         "Project 2 README Project Objectives and Architecture sections."),
+    36: ("Task", "Configure and validate Azure Monitor", 34, "Closed",
+         "Configured Application Insights, 90-day retention, the HTTP 5xx scheduled query alert, synthetic availability web test, availability metric alert and Action Group notifications. Alert firing and email delivery were verified. The 24-component Workbook provides the consolidated dashboard.",
+         "Project 2 README, Terraform resources and docs/workbook/workbook.json."),
+    39: ("Task", "Create and configure Log Analytics workspace", 38, "Closed",
+         "Configured the central workspace for application telemetry analysis and monitoring queries. Project 2 uses the workspace as the common log-analysis surface for operational investigation.",
+         "Project 2 monitoring Terraform and README."),
+    40: ("Task", "Validate log collection and KQL queries", 38, "Closed",
+         "Documented and used KQL for request telemetry, HTTP 5xx detection, availability and performance investigation. Workbook components use the defined telemetry query sources where applicable.",
+         "Project 2 README monitoring sections and docs/workbook/workbook.json."),
+    43: ("Task", "Define alert conditions and thresholds", 42, "Closed",
+         "Defined HTTP 500–599 detection over a five-minute evaluation window and API availability checks against /api/health. Availability test runs every 15 minutes; the associated alert evaluates failed availability locations.",
+         "Project 2 README Monitoring Configuration section."),
+    44: ("Task", "Configure and test alert notifications", 42, "Closed",
+         "Configured both API failure and availability alerts to use Action Group ag-portfolio-failures. Alert firing and email notification delivery were verified during operational testing.",
+         "Project 2 README Operational Testing table and Azure alert resources."),
+    47: ("Task", "Review resource access and security settings", 46, "Closed",
+         "Reviewed Cosmos DB authentication, Function HTTPS/TLS settings, managed identity, storage access, Terraform backend authentication, GitHub OIDC trust and scoped RBAC. Public blob access and shared-key authentication are disabled on the dedicated state storage account.",
+         "Project 1 Terraform/README and Project 2 Terraform backend configuration."),
+    48: ("Task", "Apply and validate security controls", 46, "Closed",
+         "Applied and validated Cosmos DB local/key authentication disabled, Function App HTTPS-only, TLS 1.2, managed-identity access, separate CI/Apply OIDC identities, protected deployment approval, private Terraform state containers and container-scoped state RBAC. The full Cosmos firewall allowlist is still documented as an out-of-band Terraform reconciliation item.",
+         "Project 1 Terraform configuration; Project 2 successful deployment run 45388391908."),
+    51: ("Task", "Configure budget and cost alerts", 50, "Closed",
+         "Configured shared Resource Group budget portfolio-monthly-budget at ₹300 per month for 1 November 2026–31 October 2027. Actual thresholds are 50%, 80% and 100%; forecast threshold is 100%. Notifications use ag-portfolio-failures. This is a shared RG budget, not a project-only cap.",
+         "Azure Cost Management budget portfolio-monthly-budget and Action Group ag-portfolio-failures."),
+    52: ("Task", "Review resource costs and identify savings", 50, "Active",
+         "Cost review is ongoing. The workbook cost panels query Azure Cost Management directly through the Workbook ARM endpoint. A recent month-to-date query returned approximately ₹94.12, but a 429 response prevented reliable resource-level breakdown; do not treat the partial result as a complete allocation or savings analysis.",
+         "Project 2 workbook Cost Management panels; 24 November 2026 Cost Management query limitation."),
+    55: ("Task", "Create the deployment pipeline configuration", 54, "Closed",
+         "Created Terraform CI and separate manual Terraform Deployment workflows. Both use GitHub Actions OIDC. Deployment requires protected terraform-apply environment approval and uses a distinct Apply identity.",
+         ".github/workflows/terraform.yml and .github/workflows/terraform-apply.yml."),
+    56: ("Task", "Execute and validate the pipeline", 54, "Closed",
+         "Post-migration CI run 45384553124 succeeded. Post-migration manual Terraform Deployment run 45388391908 succeeded, including Azure login, remote backend initialization, format check, validation, plan generation and saved-plan apply. Result: 0 added, 0 changed, 0 destroyed.",
+         "GitHub Actions runs 45384553124 and 45388391908."),
+    59: ("Task", "Document architecture and deployment steps", 58, "Closed",
+         "Documented the architecture, Azure resource inventory, Workbook data flows, Function API extension, Terraform backend and state migration, CI/CD workflows, OIDC security, budget configuration and operational test results. The README identifies shared-resource ownership and remaining caveats.",
+         "Project 2 README.md, docs/workbook/workbook.json and complete Project 2 handbook PDF."),
+    60: ("Task", "Create an operational troubleshooting runbook", 58, "Active",
+         "The README and complete Project 2 handbook already contain operational checks and troubleshooting context for API health, Application Insights, KQL, Azure Monitor alerts, Workbook data sources, Terraform state and GitHub Actions. A dedicated step-by-step incident runbook with symptom-to-diagnosis-to-recovery procedures still needs final consolidation and review.",
+         "Project 2 README.md and complete handbook; standalone runbook consolidation remains outstanding."),
+}
+
+
+def request_with_retry(method: str, url: str, **kwargs: Any) -> requests.Response:
+    """Retry safe reads on transient HTTP/network failures."""
+    last_error: Exception | None = None
+    for attempt in range(5):
+        try:
+            response = SESSION.request(method, url, timeout=(10, 60), **kwargs)
+            if response.status_code not in (429, 500, 502, 503, 504):
+                return response
+            if attempt == 4:
+                return response
+            retry_after = response.headers.get("Retry-After")
+            delay = float(retry_after) if retry_after and retry_after.isdigit() else (2 ** attempt)
+            time.sleep(min(delay, 20))
+        except requests.exceptions.RequestException as exc:
+            last_error = exc
+            SESSION.close()  # discard a broken keep-alive connection
+            if attempt == 4:
+                break
+            time.sleep(min(2 ** attempt, 20))
+    if last_error is not None:
+        raise RuntimeError(f"Azure DevOps request failed after retries: {last_error}") from last_error
+    raise RuntimeError("Azure DevOps request exhausted retries without a response")
+
+def get_all_items() -> dict[int, dict[str, Any]]:
+    wiql = {
+        "query": f"""
+            SELECT [System.Id]
+            FROM WorkItems
+            WHERE [System.TeamProject] = '{AZDO_PROJECT}'
+            ORDER BY [System.Id]
+        """
+    }
+    r = request_with_retry(
+        "POST", f"{BASE_URL}/{PROJECT_URL}/_apis/wit/wiql",
+        params={"api-version": API_VERSION}, json=wiql,
+    )
+    r.raise_for_status()
+    ids = [int(row["id"]) for row in r.json().get("workItems", [])]
+    items: dict[int, dict[str, Any]] = {}
+    for offset in range(0, len(ids), 200):
+        batch = ids[offset:offset + 200]
+        r = request_with_retry(
+            "GET", f"{BASE_URL}/_apis/wit/workitems",
+            params={
+                "ids": ",".join(map(str, batch)),
+                "$expand": "Relations",
+                "api-version": API_VERSION,
+            },
+        )
+        r.raise_for_status()
+        for item in r.json().get("value", []):
+            items[int(item["id"])] = item
+    return items
+
+
+def parent_id(item: dict[str, Any]) -> int | None:
+    for rel in item.get("relations", []) or []:
+        if rel.get("rel") == "System.LinkTypes.Hierarchy-Reverse":
+            return int(rel["url"].rstrip("/").split("/")[-1])
+    return None
+
+
+def validate_inventory(actual: dict[int, dict[str, Any]]) -> None:
+    expected_ids = set(ITEMS)
+    actual_ids = set(actual)
+    if expected_ids != actual_ids:
+        missing = sorted(expected_ids - actual_ids)
+        extra = sorted(actual_ids - expected_ids)
+        raise RuntimeError(
+            f"Board inventory changed: expected {len(expected_ids)} items, found {len(actual_ids)}. "
+            f"Missing IDs={missing}; unexpected IDs={extra}. No updates were applied."
+        )
+    for item_id, spec in ITEMS.items():
+        kind, title, expected_parent, _state, _detail, _evidence = spec
+        item = actual[item_id]
+        fields = item["fields"]
+        actual_title = " ".join(fields.get("System.Title", "").split())
+        expected_title = " ".join(title.split())
+        if fields.get("System.WorkItemType") != kind or actual_title != expected_title:
+            raise RuntimeError(
+                f"Work item {item_id} changed identity. Expected {kind} '{title}', "
+                f"found {fields.get('System.WorkItemType')} '{fields.get('System.Title')}'. "
+                "No updates were applied."
+            )
+        found_parent = parent_id(item)
+        if found_parent != expected_parent:
+            raise RuntimeError(
+                f"Work item {item_id} parent changed. Expected {expected_parent}, "
+                f"found {found_parent}. No updates were applied."
+            )
+
+
+def make_description(existing: str, item_id: int, kind: str, title: str,
+                     state: str, detail: str, evidence: str) -> str:
+    """Append one visible progress block, replacing a legacy/incomplete block.
+
+    A complete current marker block is preserved byte-for-byte so repeated runs
+    do not continually rewrite already-correct Azure Boards descriptions.
+    """
+    if MARKER_START in existing and MARKER_END in existing:
+        return existing
+
+    # Remove the earlier comment-marker version, which Azure Boards sanitized,
+    # or a partially written visible-marker block before adding the current block.
+    cut_positions = []
+    for marker in (MARKER_START, LEGACY_HEADER):
+        pos = existing.find(marker)
+        if pos >= 0:
+            heading_start = existing.rfind("<h3", 0, pos)
+            cut_positions.append(heading_start if heading_start >= 0 else pos)
+    if cut_positions:
+        existing = existing[:min(cut_positions)].strip()
+
+    body = (
+        f"<h3>{MARKER_START} | Project 2 progress update — {UPDATE_DATE}</h3>"
+        f"<p><strong>Work item:</strong> #{item_id} — {html.escape(kind)}: {html.escape(title)}</p>"
+        f"<p><strong>Current delivery status:</strong> {html.escape(state)}</p>"
+        f"<p><strong>Implementation / remaining work:</strong> {html.escape(detail)}</p>"
+        f"<p><strong>Evidence / reference:</strong> {html.escape(evidence)}</p>"
+        f"<p><em>Scope note:</em> This update records verified Project 2 and shared-portfolio work as of {UPDATE_DATE}. Shared Azure resources and the Resource Group budget are not Project-2-exclusive. Outstanding items are explicitly identified rather than represented as complete.</p>"
+        f"<p><em>{MARKER_END}</em></p>"
+    )
+    return (existing + "\n" + body).strip() if existing else body
+
+
+def get_one_item(item_id: int) -> dict[str, Any]:
+    response = request_with_retry(
+        "GET", f"{BASE_URL}/{PROJECT_URL}/_apis/wit/workitems/{item_id}",
+        params={"$expand": "Relations", "api-version": API_VERSION},
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def is_saved(item: dict[str, Any], target_state: str) -> bool:
+    fields = item.get("fields", {})
+    description = fields.get("System.Description", "") or ""
+    return (
+        fields.get("System.State") == target_state
+        and MARKER_START in description
+        and MARKER_END in description
+    )
+
+
+def apply_one_item(x: dict[str, Any]) -> str:
+    """Apply one update safely, resolving ambiguous connection resets by re-reading."""
+    item_id = x["id"]
+    target_state = x["new_state"]
+
+    for attempt in range(5):
+        current = get_one_item(item_id)
+        fields = current["fields"]
+        # Re-check identity and hierarchy immediately before writing.
+        expected_kind, expected_title, expected_parent, *_ = ITEMS[item_id]
+        actual_title = " ".join(fields.get("System.Title", "").split())
+        if fields.get("System.WorkItemType") != expected_kind:
+            raise RuntimeError(f"#{item_id}: work-item type changed; refusing update.")
+        if actual_title != " ".join(expected_title.split()):
+            raise RuntimeError(f"#{item_id}: title changed; refusing update.")
+        if parent_id(current) != expected_parent:
+            raise RuntimeError(f"#{item_id}: parent changed; refusing update.")
+
+        old_state = fields.get("System.State", "")
+        old_desc = fields.get("System.Description", "") or ""
+        marked = MARKER_START in old_desc and MARKER_END in old_desc
+        new_desc = make_description(
+            old_desc, item_id, x["kind"], x["title"], target_state,
+            x["detail"], x["evidence"],
+        )
+        desc_changed = new_desc != old_desc
+        state_changed = old_state != target_state
+
+        if not desc_changed and not state_changed:
+            return "ALREADY OK"
+
+        patch = [{"op": "test", "path": "/rev", "value": current["rev"]}]
+        if desc_changed:
+            patch.append({"op": "add", "path": "/fields/System.Description", "value": new_desc})
+        if state_changed:
+            patch.append({"op": "add", "path": "/fields/System.State", "value": target_state})
+
+        # Add one History entry only when adding the first current progress block.
+        # If the PATCH response is lost but the server saved it, the re-read sees
+        # both markers and this history entry will not be submitted a second time.
+        if desc_changed and not marked:
+            history = (
+                f"Project 2 delivery synchronization ({UPDATE_DATE}). "
+                f"Status set to {target_state}. {x['detail']} Evidence: {x['evidence']}"
+            )
+            patch.append({"op": "add", "path": "/fields/System.History", "value": history})
+
+        try:
+            response = SESSION.patch(
+                f"{BASE_URL}/{PROJECT_URL}/_apis/wit/workitems/{item_id}",
+                params={"api-version": API_VERSION},
+                json=patch,
+                headers={"Content-Type": "application/json-patch+json"},
+                timeout=(10, 60),
+            )
+            if response.ok:
+                return "UPDATED"
+            if response.status_code not in (409, 412, 429, 500, 502, 503, 504):
+                raise RuntimeError(
+                    f"#{item_id}: HTTP {response.status_code}: {response.text[:1000]}"
+                )
+            failure = f"HTTP {response.status_code}"
+        except requests.exceptions.RequestException as exc:
+            # A connection reset can happen after Azure DevOps has committed the
+            # PATCH but before the response reaches the client. Never blindly
+            # repeat a potentially successful PATCH; check the server first.
+            SESSION.close()
+            failure = f"connection error ({type(exc).__name__})"
+
+        try:
+            after = get_one_item(item_id)
+        except Exception as reread_error:
+            if attempt == 4:
+                raise RuntimeError(
+                    f"#{item_id}: {failure}; could not confirm saved state: {reread_error}"
+                ) from reread_error
+            time.sleep(min(2 ** attempt, 20))
+            continue
+
+        if is_saved(after, target_state):
+            return "CONFIRMED AFTER RETRY/RESET"
+
+        if attempt == 4:
+            state = after.get("fields", {}).get("System.State", "?")
+            desc = after.get("fields", {}).get("System.Description", "") or ""
+            raise RuntimeError(
+                f"#{item_id}: update not confirmed after {failure}; current state={state}, "
+                f"progress marker present={MARKER_START in desc and MARKER_END in desc}."
+            )
+        time.sleep(min(2 ** attempt, 20))
+
+    raise RuntimeError(f"#{item_id}: exhausted update attempts.")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Safely resume Project 2 Azure Boards description and status updates."
+    )
+    parser.add_argument("--apply", action="store_true", help="write prepared updates to Azure Boards")
+    args = parser.parse_args()
+
+    print(f"Reading Azure Boards project '{AZDO_PROJECT}' in organization '{AZDO_ORG}'...")
+    actual = get_all_items()
+    validate_inventory(actual)
+    print(f"Preflight passed: all {len(ITEMS)} IDs, titles, types and parent links match.")
+
+    changes = []
+    state_counts = Counter()
+    missing_descriptions = 0
+    state_changes = 0
+    for item_id, (kind, title, _parent, target_state, detail, evidence) in ITEMS.items():
+        item = actual[item_id]
+        fields = item["fields"]
+        old_state = fields.get("System.State", "")
+        old_desc = fields.get("System.Description", "") or ""
+        has_markers = MARKER_START in old_desc and MARKER_END in old_desc
+        if not has_markers:
+            missing_descriptions += 1
+        if old_state != target_state:
+            state_changes += 1
+        changes.append({
+            "id": item_id,
+            "kind": kind,
+            "title": title,
+            "old_state": old_state,
+            "new_state": target_state,
+            "detail": detail,
+            "evidence": evidence,
+            "has_markers": has_markers,
+        })
+        state_counts[target_state] += 1
+
+    print("\nTarget status distribution:")
+    for state in ("Closed", "Active", "New", "Removed"):
+        print(f"  {state}: {state_counts[state]}")
+    print(f"Descriptions still needing a visible progress block: {missing_descriptions}")
+    print(f"State fields still needing a change: {state_changes}")
+    print("\nThis run resumes from the board's current saved values. Already-complete items are skipped.")
+
+    if not args.apply:
+        print("PREVIEW ONLY. No Azure Boards changes were made. Re-run with --apply to resume.")
+        return 0
+
+    print("\nApplying/resuming updates. No work items will be created, deleted, or re-parented.")
+    counts = Counter()
+    for x in changes:
+        try:
+            result = apply_one_item(x)
+            counts[result] += 1
+            print(f"{result}: #{x['id']} [{x['new_state']}] {x['title']}")
+        except Exception as exc:
+            print(f"STOPPED at #{x['id']} {x['title']}: {exc}")
+            print("Completed updates remain saved. Re-run this same v3 script to resume safely.")
+            return 2
+
+    print("\nReading all work items again for final verification...")
+    verified = get_all_items()
+    validate_inventory(verified)
+    errors = []
+    final_counts = Counter()
+    for item_id, (_kind, _title, _parent, target_state, _detail, _evidence) in ITEMS.items():
+        item = verified[item_id]
+        fields = item["fields"]
+        state = fields.get("System.State", "")
+        description = fields.get("System.Description", "") or ""
+        final_counts[state] += 1
+        if state != target_state:
+            errors.append(f"#{item_id}: state={state}; expected {target_state}")
+        if MARKER_START not in description or MARKER_END not in description:
+            errors.append(f"#{item_id}: visible progress block missing")
+
+    print("\nRun summary:")
+    for key, value in sorted(counts.items()):
+        print(f"  {key}: {value}")
+    if errors:
+        print("Verification issues:")
+        for error in errors:
+            print("  " + error)
+        print("Re-run the same v3 script with --apply to resume only missing updates.")
+        return 3
+
+    print("Verification successful. Final Azure Boards status counts:")
+    for state, count in sorted(final_counts.items()):
+        print(f"  {state}: {count}")
+    print("All 60 descriptions and statuses verified. No items created, deleted, or re-parented.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

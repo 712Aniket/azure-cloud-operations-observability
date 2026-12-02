@@ -1,460 +1,137 @@
-<!-- PROJECT2-PRIMARY-WORKBOOK -->
-## Primary Azure Workbook
-
-The primary workbook is **Azure Cloud Operations & Observability Platform** (`43a2aae2-21ba-417a-9a09-409792adcd64`). The retired workbook `28236c19-2756-48f5-8e4e-a176a4a8210d` is kept untouched for rollback. The canonical deployment source is `docs/workbook/workbook.json`. Run `python scripts/deploy_workbook.py` for preflight; add `--deploy` to update the primary workbook.
-
 # Azure Cloud Operations & Observability Platform
 
-An Azure-based cloud operations and observability project designed to monitor the health, availability, performance and failures of a serverless API.
+**Project status — 2 December 2026: implementation completed historically; Azure infrastructure intentionally decommissioned.**
 
-The platform uses Azure Monitor, Application Insights, Log Analytics, KQL, Terraform and GitHub Actions to demonstrate infrastructure as code, automated deployment, proactive monitoring and operational troubleshooting.
+This repository preserves the engineering work, source, KQL, workbook definition, test evidence, operational decisions and runbooks for a portfolio observability platform built with Azure Monitor, Application Insights, Log Analytics, Terraform, GitHub Actions and Azure Boards. It is a historical portfolio project, not a currently deployed Azure environment.
 
-## Project Objectives
+> **Decommission notice:** On December 2, 2026, the Project 2 monitoring resources, workbooks, alerts, web test, Application Insights/Log Analytics components, cost-cache data and Terraform state storage were removed after local backups were created. The Project 1 Function App was retained for the live portfolio, but Project 2 analytics/cost-cache routes and its timer trigger are no longer deployed. No Project 2 Azure monitoring resources are currently running.
+>
+> **Do not redeploy from this repository as-is.** The previous Terraform backend was deleted, its state account no longer exists, and both Terraform GitHub Actions workflows have been disabled and archived. The historical Terraform files are retained as non-executable `.disabled` files under `docs/archive/decommissioned-2026-12-02/`.
 
-- Monitor API health and availability.
-- Detect HTTP 5xx server errors.
-- Configure automated alert notifications.
-- Investigate application performance and failures.
-- Monitor API availability using synthetic web tests.
-- Build operational dashboards using Azure Monitor Workbooks.
-- Track portfolio visitor, resume and certificate engagement analytics.
-- Integrate Azure Cost Management data for cost visibility.
-- Manage monitoring infrastructure through Terraform.
-- Automate Terraform validation and deployment using GitHub Actions.
-- Authenticate GitHub Actions securely using Microsoft Entra ID OIDC.
+## Project objectives and delivered scope
 
-## Azure Boards – Project Planning and Work Tracking
+The project was built to demonstrate:
 
-Azure DevOps Boards is used to plan and track Project 2 delivery. The backlog is structured hierarchically as **Epics → Features → User Stories → Tasks**.
+- HTTP 5xx failure monitoring and API availability checks.
+- Application Insights request, dependency, exception and performance investigation.
+- Log Analytics and KQL-based operational queries.
+- Azure Monitor alerts, Action Group notification and synthetic web tests.
+- An Azure Monitor Workbook combining telemetry, portfolio analytics, Cost Management and Resource Graph data.
+- Terraform-managed monitoring infrastructure and remote state.
+- GitHub Actions validation and manually approved deployment using Microsoft Entra ID OIDC.
+- Azure Boards backlog planning, implementation tracking and operational runbooks.
 
-The repository includes backlog-management helpers under `work_items/`:
+These capabilities were implemented and validated while the Azure environment existed. The resource inventory and test results below are historical evidence, not a statement of current availability.
 
-- `work_items/epics.py` checks existing Epic titles and creates missing planned Epics.
-- `work_items/backlog.py` uses WIQL and parent-child relationships to check existing work items, then creates missing Features, User Stories and Tasks without intentionally duplicating matching items (it checks the type, parent and title before creating).
-- The checked-in backlog template defines **9 planned Epics**, **12 Feature/User Story groups**, and **24 implementation Tasks**.
-- `config.py` reads `AZDO_ORG`, `AZDO_PROJECT` and `AZDO_PAT` from the local environment. Keep the Personal Access Token in an untracked `.env` file; never commit it or print it in logs.
-
-These scripts seed and maintain the backlog; Azure Boards remains the project work-tracking surface and source of current work-item status. They are separate from the Terraform infrastructure deployment workflows. The live board's organization/project URL is intentionally not hard-coded in this public README because it is supplied through local environment configuration.
-
-## Architecture
+## Historical architecture
 
 ```mermaid
 flowchart TD
-    FRONTEND["Portfolio Frontend"] --> FUNCTION["Shared Azure Function App"]
-    FUNCTION --> COSMOS["Azure Cosmos DB"]
-    FUNCTION --> APPINSIGHTS["Application Insights"]
-    FUNCTION -. "Auxiliary daily cost-cache function" .-> BLOB["Private Azure Blob cache"]
-
-    APPINSIGHTS --> LOGS["Log Analytics / KQL"]
-    APPINSIGHTS --> MONITOR["Azure Monitor"]
-    MONITOR --> FAILURE["HTTP 5xx Failure Alert"]
-    MONITOR --> AVAILABILITY["API Availability Alert"]
-    FAILURE --> ACTION["Action Group"]
-    AVAILABILITY --> ACTION
-    ACTION --> EMAIL["Email Notification"]
-
-    WORKBOOK["Azure Monitor Workbook"]
-    WORKBOOK -->|"KQL telemetry queries"| LOGS
-    WORKBOOK -->|"CustomEndpoint: /api/portfolio-analytics"| FUNCTION
-    WORKBOOK -->|"ARMEndpoint: cost query"| COST["Azure Cost Management"]
-    WORKBOOK -->|"Resource inventory and RBAC queries"| ARG["Azure Resource Graph"]
-
-    REPO["GitHub Repository"] --> ACTIONS["GitHub Actions"]
-    ACTIONS --> OIDC["Microsoft Entra ID OIDC"]
-    OIDC --> TERRAFORM["Terraform"]
-    TERRAFORM --> STATE["Azure Storage Remote State"]
-    TERRAFORM --> MONITOR
-
-    JSON["docs/workbook/workbook.json"] --> DEPLOY["deploy_workbook.py"]
-    DEPLOY --> MGMT["Azure Resource Manager management API"]
-    MGMT --> WORKBOOK
+    A[Portfolio API / Function App] --> B[Application Insights]
+    B --> C[Log Analytics and KQL]
+    C --> D[Azure Monitor Alerts and Workbook]
+    D --> E[Email Action Group]
+    W[Workbook] --> F[Azure Cost Management]
+    W --> G[Azure Resource Graph]
+    W --> H[Historical portfolio analytics endpoint]
+    R[GitHub] --> CI[GitHub Actions]
+    CI --> OIDC[Microsoft Entra ID OIDC]
+    OIDC --> TF[Terraform]
+    TF --> STATE[Former Azure Storage remote state]
 ```
 
-## Technology Stack
+The diagram represents the former deployment. The associated Azure services and endpoints were decommissioned; do not infer that the architecture is currently running.
 
-| Category | Technology |
-|---|---|
-| Cloud Platform | Microsoft Azure |
-| Application | Azure Functions |
-| Application Monitoring | Azure Application Insights |
-| Log Analytics | Azure Log Analytics |
-| Query Language | Kusto Query Language (KQL) |
-| Alerting | Azure Monitor |
-| Dashboard | Azure Monitor Workbook |
-| Infrastructure as Code | Terraform |
-| CI/CD | GitHub Actions |
-| Authentication | Microsoft Entra ID OIDC |
-| State Management | Azure Storage |
+## Historical Azure resources
 
-## Azure Resources
+The following Project 2 resources were previously deployed in `rg-portfolio`, Central India, and were removed during the December 2, 2026 cleanup:
 
-Resource group: `rg-portfolio`  
-Region: `Central India`
-
-| Resource | Name | Purpose |
+| Resource | Historical name | Current status |
 |---|---|---|
-| Application Insights | `aniket-portfolio-api` | Application telemetry |
-| Action Group | `ag-portfolio-failures` | Email notifications |
-| Scheduled Query Alert | `alert-portfolio-api-failures` | Detect HTTP 5xx errors |
-| Availability Web Test | `portfolio-api-health-check-aniket-portfolio-api` | Synthetic API health monitoring |
-| Availability Metric Alert | `portfolio-api-health-check-aniket-portfolio-api` | Detect availability failures |
-| Monitor Workbook | Existing Azure Monitor Workbook | Monitoring dashboard |
+| Application Insights | `aniket-portfolio-api` | Deleted |
+| Action Group | `ag-portfolio-failures` | Deleted |
+| Scheduled Query Alert | `alert-portfolio-api-failures` | Deleted |
+| Availability Web Test | `portfolio-api-health-check-aniket-portfolio-api` | Deleted |
+| Availability Metric Alert | `portfolio-api-health-check-aniket-portfolio-api` | Deleted |
+| Azure Monitor Workbooks | Primary and retired workbook definitions | Deleted from Azure; JSON retained in repository |
+| Log Analytics workspace | `DefaultWorkspace-...-CID` | Deleted after export/backup |
+| Terraform state account | `aniketterraformstate26` | Deleted after local backup |
+| Project 2 cost cache | `project2-cost-cache` | Container deleted after backup |
+| Project 2 state blob | `project2.tfstate` | Blob deleted after backup |
 
-Application Insights retention is configured for 90 days.
+The Project 1 resource group remains for the live portfolio. The ₹300 monthly Resource Group budget is retained as a shared notification mechanism; it is not a Project 2-only budget or a spending cap.
 
-The current workbook layout was saved in Azure Portal and exported to `docs/workbook/workbook.json`, which is the canonical serialized definition. `scripts/deploy_workbook.py` performs a preflight against the canonical workbook layout and supports an explicit `--deploy` option for an Azure Resource Manager management-plane update. The workbook is maintained separately from the five Terraform-managed monitoring resources.
+## Workbook and analytics artifacts
 
-## Monitoring Configuration
+The historical 25-component Azure Monitor Workbook combined:
 
-### 1. API Failure Monitoring
+- Application Insights/KQL telemetry queries.
+- Portfolio visitor, resume/certificate and engagement aggregates from the former Project 1 Function App extension.
+- Azure Cost Management ARM queries grouped by date, resource and service.
+- Azure Resource Graph inventory, security and RBAC queries.
 
-The scheduled query alert detects HTTP 500–599 responses.
+The canonical workbook JSON and KQL query files remain under `docs/workbook/`. The workbook definitions are preserved as project evidence only. The former workbook resources were deleted, and the old Project 2 Function App endpoints (`/api/portfolio-analytics`, `/api/cost-analytics`, `/api/cost-cache-refresh`) and `daily_cost_cache_refresh` timer are not deployed. Do not describe these endpoints as live.
 
-KQL query:
+The former workbook deployment script is preserved as `docs/archive/decommissioned-2026-12-02/scripts/deploy_workbook.py.disabled`. It is historical source, not an active deployment entry point. Do not restore or execute it without a newly reviewed deployment decision and explicit approval.
 
-```kusto
-requests
-| where toint(resultCode) >= 500
-| where timestamp > ago(15m)
-```
+## Terraform and GitHub Actions status
 
-Configuration:
+The former Terraform backend used the storage account `aniketterraformstate26`, container `project2-tfstate`, and key `project2.tfstate`. That storage account was deleted on December 2, 2026 after local backups were verified. No active remote backend exists for Project 2.
 
-- Severity: 2 - Warning
-- Evaluation frequency: 15 minutes
-- Aggregation granularity (window size): 5 minutes
-- Evaluation period: 15 minutes (3 aggregated points)
-- Violations required: 1 of 3 aggregated points
-- Query time range override: 2 days (the KQL predicate restricts matching requests to the last 15 minutes)
-- Threshold: Greater than 0 failures
-- Action: Send notification through the configured Action Group
+The former Terraform `.tf` files and both GitHub Actions workflows are preserved under:
 
-### 2. API Availability Monitoring
+- `docs/archive/decommissioned-2026-12-02/terraform/`
+- `docs/archive/decommissioned-2026-12-02/workflows/`
 
-A standard availability web test periodically sends an HTTP GET request to:
+Files use a `.disabled` suffix and are not executable Terraform configuration or active GitHub workflows. The active `terraform/` directory contains only a warning README. The old workflow definitions must not be restored to `.github/workflows/` without a new backend, reviewed configuration, state-ownership plan and explicit deployment approval.
 
-`https://aniket-portfolio-api.azurewebsites.net/api/health`
+No Terraform state, plan file, credential, Function key or `.env` file should be committed. Local state backups remain protected outside the published repository.
 
-Expected response: HTTP 200.
+## Validation performed while deployed
 
-Configuration:
+The following results were recorded before decommissioning:
 
-- Test frequency: 15 minutes
-- Test location: Singapore
-- Retry enabled
-- Timeout: 120 seconds
-- SSL validation enabled
-- Expected HTTP status: 200
-
-The associated availability metric alert uses:
-
-- Severity: 1 - Critical
-- Evaluation frequency: 1 minute
-- Evaluation window: 5 minutes
-- Failed location threshold: 1
-
-### 3. Application Performance and Failure Investigation
-
-Application Insights collects request telemetry and supports investigation of:
-
-- Failed requests
-- Request duration
-- Dependencies
-- Exceptions
-- API performance
-- Availability results
-
-KQL is used to investigate application behaviour.
-
-### 4. Workbook Data Sources
-
-The 25-component workbook combines several data sources rather than relying on a single query backend:
-
-- **Application Insights / KQL:** request volume, HTTP status codes, failures, availability results, exceptions and API performance.
-- **Project 1 portfolio analytics endpoint:** the workbook's custom-endpoint panels call `GET /api/portfolio-analytics`, which returns aggregated visitor geography, resume/certificate event totals, and appreciation/engagement metrics from Cosmos DB.
-- **Azure Cost Management:** the cost panels use the Workbook's ARM endpoint to query the Cost Management Query API directly, grouping actual cost by date, resource and service. Expandable workbook tables roll up month-to-date cost by resource and by service → resource → usage date. Both tables reuse the same Cost Management result set, avoiding additional queries. They do not call the Function App's `/api/cost-analytics` endpoint.
-- **Azure Resource Graph:** the inventory, security configuration and RBAC panels query Azure resource and authorization metadata.
-
-The Python deployment script publishes the workbook definition; it does not fetch Cost Management or Cosmos DB analytics data for the workbook.
-
-## Shared Project 1 Function App Extension
-
-Project 2 adds supporting endpoints to the existing Project 1 Function App. The latest extension source is maintained in the Project 1 repository's `resume-develop` branch:
-
-- `GET /api/portfolio-analytics` — anonymous, read-only, aggregated portfolio analytics endpoint used by the workbook's visitor, certificate and appreciation panels.
-- `GET /api/cost-analytics` — Function-key protected endpoint that reads the daily cost snapshot from a private Blob cache.
-- `POST /api/cost-cache-refresh` — Function-key protected on-demand refresh operation.
-- `daily_cost_cache_refresh` — timer-triggered daily refresh (02:30 UTC).
-
-The cost cache uses the Function App's system-assigned managed identity for Blob Storage and Azure Cost Management access. **The workbook does not depend on the cost-cache HTTP endpoints**: its cost panels query Azure Cost Management through the Workbook ARM endpoint directly. The auxiliary cache endpoints are retained as protected supporting API functionality.
-
-Source: [Project 1 API extension on `resume-develop`](https://github.com/712Aniket/azure-cloud-resume-challenge/tree/resume-develop/api).
-
-## Terraform Infrastructure as Code
-
-Terraform manages five existing Azure monitoring resources.
-
-The configuration is maintained in the `terraform/` directory.
-
-### Remote State
-
-Terraform state is stored remotely in Azure Storage.
-
-| Setting | Value |
+| Validation | Historical result |
 |---|---|
-| Resource Group | `rg-portfolio` |
-| Storage Account | `aniketterraformstate26` |
-| Container | `project2-tfstate` |
-| State Key | `project2.tfstate` |
-| Authentication | Microsoft Entra ID / Azure AD |
-| CI Authentication | GitHub Actions OIDC |
-| Apply Authentication | Separate GitHub OIDC deployment identity |
-| State access | Blob Data Contributor scoped to the Project 2 container |
-
-The state migration moved `project2.tfstate` from `aniketportfolio07/terraform-state` to `aniketterraformstate26/project2-tfstate`. The source state was backed up before migration; the destination state retained the original lineage and resource set, with the expected serial increment. The old Project 2 state blob was deleted only after the destination was checked, and the local backup was retained.
-
-The dedicated state storage account also has a separate private `project1-tfstate` container for Project 1. Public blob access and shared-key authentication are disabled on the dedicated account; Terraform state files are not committed to GitHub.
-
-### Local Terraform Commands
-
-Initialize:
-
-```bash
-cd terraform
-terraform init
-```
-
-Format:
-
-```bash
-terraform fmt -check -recursive
-```
-
-Validate:
-
-```bash
-terraform validate
-```
-
-Review infrastructure changes:
-
-```bash
-terraform plan
-```
-
-Deployment must be performed through the approved deployment workflow or another explicitly authorized process.
-
-Do not run `terraform apply` without reviewing and approving the proposed changes.
-
-## GitHub Actions CI/CD
-
-Two GitHub Actions workflows are configured.
-
-### Terraform CI
-
-File: `.github/workflows/terraform.yml`
-
-Triggered by:
-- Push to `main`
-- Manual workflow dispatch
-
-Pipeline steps:
-1. Checkout repository.
-2. Set up Terraform.
-3. Authenticate to Azure using OIDC.
-4. Check Terraform formatting.
-5. Initialize Terraform.
-6. Validate configuration.
-7. Generate Terraform plan.
-
-The CI identity has read-only access to Azure resources, along with the permissions needed to access remote Terraform state.
-
-### Terraform Deployment
-
-File: `.github/workflows/terraform-apply.yml`
-
-Triggered manually through GitHub Actions.
-
-Pipeline steps:
-1. Checkout repository.
-2. Set up Terraform.
-3. Authenticate using a separate deployment identity.
-4. Initialize Terraform.
-5. Check formatting.
-6. Validate configuration.
-7. Generate a Terraform plan.
-8. Apply the saved plan.
-9. Remove temporary plan files.
-
-The workflow uses the protected GitHub Environment `terraform-apply`, which requires manual reviewer approval before deployment.
-
-The deployment identity has separate permissions from the CI identity.
-
-### Authentication and Security
-
-GitHub Actions authenticates to Azure using Microsoft Entra ID OpenID Connect (OIDC).
-
-No Azure client secrets are stored in the repository.
-
-Security practices:
-- No credentials or private keys in Git.
-- No `.env` files committed.
-- No Terraform state files committed.
-- No Terraform plan artifacts committed.
-- Separate CI and deployment identities.
-- Manual approval before infrastructure deployment.
-- Remote Terraform state stored in Azure Storage.
-
-## Operational Testing
-
-The following tests have been performed:
-
-| Test | Result |
-|---|---|
-| API health endpoint | Successful |
-| Intentional HTTP 500 failure | Successful |
+| API health endpoint | HTTP 200 |
+| Controlled HTTP 500 failure | Triggered failure detection |
 | Application Insights failure detection | Verified |
-| Azure Monitor alert firing | Verified |
-| Action Group email notification | Verified |
+| Azure Monitor alert and email notification | Verified with controlled failure |
 | Temporary failure endpoint removal | Completed |
-| Visitor counter after test | Verified |
-| Terraform CI before state migration | Successful |
-| Terraform Apply before state migration | Successful; manual approval verified |
-| Terraform Apply before state migration | 0 added, 0 changed, 0 destroyed |
-| Terraform CI after state migration | Successful on commit `5ac1ed1356de77db87e28be51a5e397243a3c61b` (run [45362003217](https://github.com/712Aniket/azure-cloud-operations-observability/actions/runs/45362003217)) |
-| Terraform plan after state migration | No changes; state lock acquired and released |
-| Separate Apply OIDC identity after state migration | Successful on 24 November 2026; run [45388391908](https://github.com/712Aniket/azure-cloud-operations-observability/actions/runs/45388391908), saved-plan apply completed with 0 added, 0 changed, 0 destroyed |
+| Terraform plan after state migration | No changes |
+| Separate Apply OIDC identity | Successful; approved no-op plan, 0 added / 0 changed / 0 destroyed |
+| Cosmos DB local/key authentication | Disabled during security hardening |
+| Function App HTTPS-only | Enabled |
+| Protected cost-cache routes | Anonymous requests returned HTTP 401 while those routes were deployed |
 
-Additional security and regression verification:
+The latest Terraform CI attempt before decommissioning failed at `terraform fmt -check`; it did not reach Terraform initialization, validation or planning. Earlier successful CI/Apply runs are historical and do not validate the current archived files.
 
-| Test | Result |
-|---|---|
-| Function App HTTPS-only setting | Enabled |
-| HTTP health request redirects to HTTPS | HTTP 301 verified |
-| Anonymous cost analytics request | HTTP 401 verified |
-| Anonymous cost cache refresh request | HTTP 401 verified |
-| Cosmos DB local/key authentication | Disabled |
-| Cosmos DB firewall rules | 32 rules, including the Azure datacenter exception |
-| Health endpoint after security changes | HTTP 200 |
-| Visitor counter after security changes | HTTP 200 |
-| Portfolio analytics after security changes | HTTP 200 |
+## Azure Boards and project tracking
 
-The cost analytics and cost-cache-refresh HTTP endpoints require a Function key. The Azure Monitor Workbook's cost panels query Azure Cost Management through Azure Resource Manager directly; they do not depend on the Function App's `/api/cost-analytics` endpoint.
+The backlog used an Epics → Features → User Stories → Tasks hierarchy. The repository retains backlog templates and helper scripts. Any untracked local scripts or work-item review exports should be reviewed individually before being added to Git; do not bulk-add generated CSV/JSON output or local `.env` files.
 
-Note: Azure Monitor Action Group test notifications are not supported on the current Azure Free Trial subscription. Actual alert firing and email notification were verified using the controlled HTTP 500 test.
+## Repository map
 
-## Repository Structure
+- `docs/workbook/` — historical serialized workbook definition and KQL queries.
+- `docs/screenshots/` — sanitized deployment and testing evidence.
+- `docs/runbooks/` — historical operational procedures, retained for project learning.
+- `docs/archive/decommissioned-2026-12-02/` — disabled Terraform, GitHub workflow, workbook deployment and Azure Boards reconciliation source.
+- `scripts/` — workbook and cost-cache helper source; the former workbook deployer is archived; cache-reading scripts no longer have a live Project 2 cache to read.
+- `work_items/` — Azure Boards backlog templates and helpers.
 
-```text
-azure-cloud-operations-observability/
-│
-├── .github/
-│   └── workflows/
-│       ├── terraform.yml
-│       └── terraform-apply.yml
-│
-├── docs/
-│   ├── screenshots/
-│   ├── workbook/
-│   │   └── queries/
-│   └── runbooks/
-│       ├── README.md
-│       ├── api-availability.md
-│       ├── api-failure.md
-│       ├── application-insights.md
-│       ├── cost-management.md
-│       ├── networking-scope.md
-│       └── terraform-deployment.md
-│
-├── terraform/
-│   ├── backend.tf
-│   ├── main.tf
-│   ├── outputs.tf
-│   ├── providers.tf
-│   └── variables.tf
-│
-├── scripts/
-│   ├── close_completed_azure_boards_items.py
-│   ├── deploy_workbook.py
-│   └── read_cost_cache.py
-├── work_items/
-├── config.py
-├── main.py
-├── requirements.txt
-├── .env.example
-├── .gitignore
-└── README.md
-```
+## Current status and limitations
 
-## Documentation and Evidence
+**Project implementation:** completed historically.
 
-Monitoring and operational evidence is maintained in `docs/screenshots/`. The repository contains 20 sanitized evidence screenshots.
+**Project 2 Azure deployment:** intentionally decommissioned on December 2, 2026.
 
-The Azure Monitor Workbook definition and KQL queries are maintained in `docs/workbook/`. The current primary workbook contains 25 components.
+**Project 2 live monitoring:** none.
 
-Workbook deployment is handled by `scripts/deploy_workbook.py`.
+**Terraform backend and deployment workflows:** retired and archived.
 
-Operational procedures are documented in `docs/runbooks/`. Six runbooks now cover API availability, API failure investigation, Application Insights, cost review and HTTP 429 throttling, Terraform deployment/state recovery, and the networking scope decision. Start at [`docs/runbooks/README.md`](docs/runbooks/README.md). The read-only `scripts/read_cost_cache.py` report reads the existing daily Function cache without triggering a new Cost Management query; a stale or unavailable snapshot is explicitly reported.
+**Cost verification:** post-decommission billing may lag; review Azure Cost Management after the billing data refreshes before asserting final realized savings.
 
-## Project Status
-
-**Status: Completed — agreed core scope**
-
-The agreed core objectives for the Azure Cloud Operations & Observability Platform have been implemented and verified.
-
-Completed:
-- Azure monitoring infrastructure and Application Insights integration.
-- Log Analytics investigation using KQL.
-- HTTP 5xx failure alerting and API availability monitoring.
-- Application performance, dependency and exception investigation.
-- Azure Monitor Workbook with 25 components, synchronized to `docs/workbook/workbook.json`.
-- Portfolio visitor, resume and certificate analytics in the workbook.
-- Portfolio engagement and appreciation analytics.
-- Azure Cost Management integration for cost visibility.
-- Python-based Azure Workbook deployment and verification.
-- Terraform infrastructure management and Azure Storage remote state.
-- GitHub Actions Terraform CI and deployment workflows.
-- Microsoft Entra ID OIDC authentication, separate CI/deployment identities and protected deployment approval.
-- Controlled failure testing and alert notification verification.
-- Six operational runbooks and 20 sanitized evidence screenshots.
-- Security hardening and final API regression tests: HTTPS-only enabled, cost endpoints protected by Function keys, Cosmos DB local authentication disabled, and Cosmos DB network rules configured.
-
-### Deferred items and known limitations
-
-- **Azure budget:** A `₹300/month` budget named `portfolio-monthly-budget` is configured at the `rg-portfolio` scope for 1 November 2026 through 31 October 2027. It sends notifications at 50%, 80% and 100% actual spend, plus 100% forecasted spend, through `ag-portfolio-failures`. Because the budget is resource-group scoped, it covers Project 1 and Project 2 resources together; it is not a Project 2-only limit. Budget notifications do not stop or throttle resource spending.
-- **Function runtime storage permissions:** Terraform state has been moved out of `aniketportfolio07` into the dedicated `aniketterraformstate26` account, with separate private containers for Project 1 and Project 2. The Function App still uses `aniketportfolio07` for host/runtime storage and its auxiliary cost cache, and its managed identity retains account-scope `Storage Blob Data Owner` on that old application-storage account. That permission is broader than a cache-only role, but the old account no longer contains the Project 1 or Project 2 Terraform state. Continue to review whether the Function identity can be narrowed without disrupting the Functions host.
-- **Cosmos DB network exception:** The Cosmos DB firewall retains 31 selected IP entries and includes the `0.0.0.0` Azure-datacenter exception (32 rules total) to keep the Flex Consumption Function App reachable despite its changing outbound IPs. This is broader than an allowlist for only this Function App; it allows network connection attempts from Azure datacenters generally. Cosmos DB local/key authentication is disabled, so a caller still needs valid Microsoft Entra ID authorization.
-- **FTPS deployment access:** The Function App's current FTP state is `FtpsOnly`. This blocks unencrypted FTP but does not disable FTP-based deployment access altogether. Review and disable it when no longer needed, after confirming no deployment process depends on it.
-- **Decommissioning:** Project 1 and Project 2 share resources in `rg-portfolio`. Do not delete the entire resource group to remove Project 2; identify and remove Project 2-only resources individually, preserving the live portfolio API, visitor counter and their dependencies.
-
-These limitations are documented rather than treated as completed controls. Reassess them before reusing or extending this deployment.
-- **Resource-level cost review:** The cost query previously returned HTTP 429. Use the read-only `scripts/read_cost_cache.py` report to inspect the existing daily cache first. It does not trigger a new Cost Management request. Keep the Cost Management backlog active until a fresh snapshot is successfully reviewed and charges are attributed between Project 1, Project 2 and shared resources.
-- **Network scope:** A separate VNet/subnet/private endpoint is not part of the current public API baseline. The architecture decision and revisit triggers are documented in `docs/runbooks/networking-scope.md`. No VNet deployment is claimed.
-
-## Final Operational Readiness
-
-The core monitoring and deployment work is implemented. The remaining cost-review activity is explicitly kept open until an actual, timestamped resource-level cost snapshot is successfully reviewed; the Resource Group budget is shared with Project 1 and is not represented as a Project 2-only spend limit.
-
-The current Function App hosting model is Flex Consumption. The networking assessment records why a VNet/subnet/private endpoint is not required for the current public portfolio API, along with the conditions that would cause the decision to be revisited. This is a scope decision only; no VNet or private endpoint deployment is claimed.
-
-The Project 2 operational runbook set now includes cost-management and 429-throttling procedures, remote-state/deployment recovery, and the networking scope decision. The existing three API/application runbooks remain the source for alert response and telemetry troubleshooting.
-
-The separate Apply OIDC identity has now been independently verified after the state migration: [Terraform Deployment run #2](https://github.com/712Aniket/azure-cloud-operations-observability/actions/runs/45388391908) succeeded and applied a no-op plan (0 added, 0 changed, 0 destroyed).
-
-## Cost Management
-
-The project uses the existing Azure Free Trial subscription and available credits.
-
-Cost visibility is integrated into the Azure Monitor Workbook using Azure Cost Management data. The workbook shows month-to-date daily costs by resource, resource-level distribution and service → resource → day cost roll-up. The resource and service charts reuse one daily Cost Management response.
-
-Cost-conscious practices:
-- Reuse existing Azure resources.
-- Avoid unnecessary infrastructure duplication.
-- Keep monitoring configuration appropriate for the project.
-- Review Azure Cost Management regularly.
-- Avoid upgrading the subscription solely for testing.
-
-A resource-group budget named `portfolio-monthly-budget` is configured for `₹300/month` with 50%, 80% and 100% actual-spend notifications and a 100% forecast notification. It applies to all resources in `rg-portfolio` (including shared Project 1 resources), and notifications are not spending enforcement.
+This project remains a valid portfolio demonstration of Azure observability, KQL, monitoring, cost analysis, Terraform, OIDC and operational practices. Its value is the engineering implementation and evidence, not a currently running Azure deployment.
 
 ## Author
 

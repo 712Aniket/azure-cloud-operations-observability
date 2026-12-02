@@ -1,31 +1,20 @@
-# Project 2 Operations Runbooks
+# Project 2 Historical Operations Runbooks
 
-Use this index to choose the correct response procedure. Start with the alert or symptom, preserve evidence, and verify recovery before closing an incident.
+> **Decommission notice — December 2, 2026:** Project 2 Azure monitoring resources and its Terraform backend were intentionally removed. These runbooks document the historical deployment and are retained for reference only. They are not instructions for operating currently deployed Project 2 resources. Do not execute deployment, workbook creation, Terraform or alert-testing procedures unless a new deployment is explicitly approved and reviewed.
 
-| Symptom / task | Runbook | Primary evidence |
+| Historical task | Runbook | Use now |
 |---|---|---|
-| HTTP 5xx responses from the portfolio API | [API failure investigation](api-failure.md) | Application Insights requests, exceptions and dependencies |
-| API health check failed or timed out | [API availability and recovery](api-availability.md) | Availability test results and metric alert |
-| Investigate request, exception, dependency or latency telemetry | [Application Insights troubleshooting](application-insights.md) | KQL and operation ID correlation |
-| Monthly spend, resource-level charges, budget notifications or Cost Management HTTP 429 | [Cost management](cost-management.md) | Azure Cost Management, workbook and daily cache |
-| Terraform CI/deployment, remote state or state-lock issue | [Terraform deployment and state recovery](terraform-deployment.md) | GitHub Actions run, Terraform plan and remote backend |
-| Decide whether VNet/subnet/private endpoint controls are required | [Networking scope decision](networking-scope.md) | Current public serverless architecture and security requirements |
+| HTTP 5xx failure investigation | [API failure investigation](api-failure.md) | Historical learning/reference |
+| API availability and recovery | [API availability](api-availability.md) | Historical learning/reference |
+| Application Insights/KQL troubleshooting | [Application Insights](application-insights.md) | Historical learning/reference; resource deleted |
+| Cost Management and 429 throttling | [Cost management](cost-management.md) | Historical reference; Project 2 cache was deleted |
+| Terraform deployment and remote-state recovery | [Terraform deployment](terraform-deployment.md) | Retired; backend deleted; do not execute |
+| Networking scope decision | [Networking scope](networking-scope.md) | Historical architecture decision |
 
-## Standard incident workflow
+## Current safety boundaries
 
-1. Record the alert name, timestamp, affected resource and operation ID where available.
-2. Check Azure Service Health and the relevant resource's status before making changes.
-3. Use the runbook's read-only diagnostics first.
-4. Identify the likely cause and capture evidence.
-5. Make the smallest reviewed corrective change. Use the approved GitHub Actions deployment workflow for Terraform-managed infrastructure.
-6. Verify the original symptom is gone and dependent endpoints still work.
-7. Record the cause, action and verification in the relevant incident or Azure Boards item.
-
-## Safety boundaries
-
-- Project 1 and Project 2 share the rg-portfolio resource group and Function App. Do not delete or recreate shared resources as a Project 2 cleanup action.
-- Project 1 owns the shared Function App, Cosmos DB and portfolio frontend. Project 2 Terraform owns only its five monitoring resources.
-- Project 1 state and Project 2 state are separate private containers in aniketterraformstate26.
-- Never print, commit or attach .env, function keys, access tokens, storage keys, Terraform state files or saved plans.
-- Never use terraform force-unlock until a matching workflow/local Terraform process has been confirmed stopped and the lock ID is verified.
-- The Resource Group budget is a notification mechanism, not a spending cap.
+- Project 1 continues to use `rg-portfolio` for the live portfolio resources. Do not delete or recreate those resources as a Project 2 action.
+- Project 2 has no remaining dedicated Azure monitoring resources or Terraform backend.
+- The `portfolio-monthly-budget` is scoped to `rg-portfolio`, not a Project 2-only budget. It sends notifications and does not cap spending.
+- Do not restore the archived Terraform workflows or run archived Terraform configuration against the old backend name.
+- Never publish Function keys, credentials, `.env`, Terraform state or saved plans.
